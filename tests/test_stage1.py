@@ -1,12 +1,14 @@
 import json
 from datetime import timedelta
 
-import httpx
+import aiohttp
 import pytest
+from aiohttp import web
 from pydantic import ValidationError
 
 from kuberisk.application.evaluate import evaluate, metrics
 from kuberisk.application.ports import AnalysisUnavailable
+from kuberisk.config import LLMSettings
 from kuberisk.domain.models import Case, Profile, Verdict
 from kuberisk.domain.risk import (
     action,
@@ -17,7 +19,7 @@ from kuberisk.domain.risk import (
 )
 from kuberisk.domain.rules import Window, strongest_window
 from kuberisk.infrastructure.dataset import generate
-from kuberisk.infrastructure.llm import LLMConfig, OpenAIAnalyzer
+from kuberisk.infrastructure.llm import OpenAIAnalyzer
 
 
 def candidate_case() -> Case:
@@ -166,35 +168,19 @@ def test_unverified_benign() -> None:
 
 
 @pytest.mark.asyncio
-async def test_llm() -> None:
-    """Проверяет асинхронный клиент и контракт запроса."""
+async def test_llm(aiohttp_server) -> None:
+    """Check the async client request and the structured verdict contract."""
     case = candidate_case()
+    window = strongest_window(case.events, case.profile)
 
-    window = strongest_window(
-        case.events,
-        case.profile,
-    )
-
-    def handler(
-        request: httpx.Request,
-    ) -> httpx.Response:
-        """Имитирует корректный ответ OpenAI API."""
-        body = json.loads(request.content)
-
+    async def handler(request: web.Request) -> web.Response:
+        body = await request.json()
         context = json.loads(body["messages"][1]["content"])
 
-        assert set(context) == {
-            "profile",
-            "events",
-            "features",
-        }
-
+        assert set(context) == {"profile", "events", "features"}
         assert case.id not in body["messages"][1]["content"]
-
         assert request.headers["Authorization"] == "Bearer test-key"
-
-        assert request.url.path == "/v1/chat/completions"
-
+        assert request.path == "/v1/chat/completions"
         assert "tools" not in body
 
         verdict = Verdict(
@@ -203,34 +189,21 @@ async def test_llm() -> None:
             reason="test",
         )
 
-        return httpx.Response(
-            200,
-            json={"choices": [{"message": {"content": (verdict.model_dump_json())}}]},
-        )
+        return web.json_response({"choices": [{"message": {"content": verdict.model_dump_json()}}]})
 
-    async with httpx.AsyncClient(
-        transport=httpx.MockTransport(handler),
-    ) as client:
-        config = LLMConfig(
-            "http://test/v1",
-            "test-key",
-            "test-model",
-            1,
-        )
-
-        result = await evaluate(
-            case,
-            OpenAIAnalyzer(client, config),
-        )
-
-    assert result.llm_status == "ok"
-
-    assert result.intelligent == decide(
-        window,
-        case.profile,
-        1,
+    server = await aiohttp_server(handler)
+    config = LLMSettings(
+        base_url=str(server.make_url("/v1")),
+        api_key="test-key",
+        model="test-model",
+        timeout=1,
     )
 
+    async with aiohttp.ClientSession() as client:
+        result = await evaluate(case, OpenAIAnalyzer(client, config))
+
+    assert result.llm_status == "ok"
+    assert result.intelligent == decide(window, case.profile, 1)
     assert not result.baseline.attack
     assert result.intelligent.attack
 
@@ -292,28 +265,21 @@ def test_context_baseline() -> None:
 
 
 @pytest.mark.asyncio
-async def test_invalid_llm_json() -> None:
-    """Проверяет обработку некорректного ответа LLM."""
+async def test_invalid_llm_json(aiohttp_server) -> None:
+    """Reject a syntactically valid API envelope with invalid model content."""
 
-    def handler(
-        request: httpx.Request,
-    ) -> httpx.Response:
-        """Возвращает ответ, нарушающий JSON-контракт."""
-        return httpx.Response(
-            200,
-            json={"choices": [{"message": {"content": "not json"}}]},
-        )
+    async def handler(_: web.Request) -> web.Response:
+        return web.json_response({"choices": [{"message": {"content": "not json"}}]})
 
-    async with httpx.AsyncClient(
-        transport=httpx.MockTransport(handler),
-    ) as client:
-        config = LLMConfig(
-            "http://test/v1",
-            "test-key",
-            "test-model",
-            1,
-        )
+    server = await aiohttp_server(handler)
+    config = LLMSettings(
+        base_url=str(server.make_url("/v1")),
+        api_key="test-key",
+        model="test-model",
+        timeout=1,
+    )
 
+    async with aiohttp.ClientSession() as client:
         result = await evaluate(
             candidate_case(),
             OpenAIAnalyzer(client, config),
@@ -357,11 +323,11 @@ async def test_no_candidate_no_llm() -> None:
 
 def test_secret_not_in_repr() -> None:
     """Проверяет отсутствие ключа в repr конфигурации."""
-    config = LLMConfig(
-        "http://test/v1",
-        "test-key",
-        "model",
-        1,
+    config = LLMSettings(
+        base_url="http://test/v1",
+        api_key="test-key",
+        model="model",
+        timeout=1,
     )
 
     assert "test-key" not in repr(config)

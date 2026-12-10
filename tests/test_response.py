@@ -3,7 +3,7 @@ import pytest
 from kuberisk.domain.response import recommend_action
 from kuberisk.domain.risk import decide
 from kuberisk.domain.rules import strongest_window
-from kuberisk.infrastructure.context_dataset import generate_context
+from kuberisk.infrastructure.datasets.context import generate_context
 
 
 @pytest.mark.parametrize("risk", range(1, 26))

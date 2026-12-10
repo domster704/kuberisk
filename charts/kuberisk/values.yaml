@@ -1,6 +1,6 @@
 image:
   repository: kuberisk
-  tag: "0.5.0"
+  tag: "0.5.1"
   pullPolicy: Never
 imagePullSecrets: []
 hubble:

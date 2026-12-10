@@ -1,95 +1,86 @@
 # KubeRisk
 
-Интеллектуальная система анализа событий
-безопасности Kubernetes и оценки рисков.
+KubeRisk — лабораторная система мониторинга событий безопасности Kubernetes, оценки риска и ограниченного автоматизированного реагирования.
 
-## Первый этап исследования
+## Архитектура
 
-Офлайн-анализ нормализованных синтетических
-событий без изменения состояния Kubernetes.
+Приложение разделено на слои:
+
+- `domain` — модели событий, корреляция признаков X1–X4, оценка риска и правила реагирования.
+- `application` — сценарии анализа, сравнение методов и порты зависимостей.
+- `infrastructure` — адаптеры Tetragon/Hubble/Audit, датасеты, детерминированный анализатор и LLM-клиенты.
+- `runtime` — непрерывный сбор телеметрии, Kubernetes API, Audit Agent, контроллер и очистка политик по TTL.
+- `presentation` — CLI для офлайн-, контекстных и live-экспериментов.
+- `config` — настройки LLM на `pydantic-settings`.
+
+Runtime-поток: Tetragon + Hubble + Kubernetes Audit → нормализация и корреляция → детерминированная оценка и Qwen4 → `SecurityIncident` → проверка защитных условий → CiliumNetworkPolicy с ограниченным TTL.
+
+Контроллер не передаёт модели инструменты управления кластером. Решение LLM валидируется приложением; автоматическое реагирование дополнительно ограничено независимыми проверками.
+
+Подробности: [архитектура](docs/architecture.md), [конфигурация](docs/configuration.md), [разработка и тесты](docs/development.md), [эксперименты](docs/experiments.md), [развёртывание](docs/deployment.md), [безопасность](docs/security.md), [нормативная прослеживаемость](docs/traceability.md).
 
 ## Требования
 
-- Python 3.13
-- uv
-- OpenAI-совместимый API для экспериментов с LLM
+- Python 3.13 (поддерживается Python 3.12–3.13).
+- [uv](https://docs.astral.sh/uv/).
+- Docker для сборки контейнерного образа.
+- Для runtime-экспериментов — Kubernetes с Cilium, Tetragon, Hubble Relay и включённым Kubernetes Audit.
+- OpenAI-совместимый endpoint для экспериментов с Qwen4.
 
-## Установка
+## Локальная установка
 
-```sh
+```powershell
+uv lock
 uv sync
+if (-not (Test-Path .env)) { Copy-Item .env.example .env }
 ```
 
-## Проверка качества кода
+Заполни `.env`: API-ключ и идентификатор модели. Не добавляй `.env` в Git.
 
-```sh
+## Проверки качества
+
+```powershell
+uv run ruff format .
 uv run ruff check .
-uv run ruff format --check .
-```
-
-## Тестирование
-
-```sh
 uv run pytest -q
 ```
 
-## Генерация данных
+## CLI
 
-```sh
-uv run kuberisk generate
+Генерация небольшого офлайн-набора:
+
+```powershell
+uv run kuberisk generate --seed 42 --output experiments/generated/smoke.jsonl
 ```
 
-## Эксперименты без LLM
+Воспроизведение без LLM:
 
-```sh
+```powershell
 uv run kuberisk replay experiments/generated/smoke.jsonl --output results/baseline.jsonl
 ```
 
-## Эксперименты с LLM
+Контекстный эксперимент с LLM:
 
-Создать `.env` на основе `.env.example`.
-
-Указать фактический идентификатор модели
-и API-ключ.
-
-```sh
-uv run --env-file .env kuberisk replay experiments/generated/smoke.jsonl --llm --output results/llm.jsonl
+```powershell
+uv run --env-file .env kuberisk-context `
+    --split dev `
+    --variants 5 `
+    --seed 42 `
+    --llm `
+    --output results/context-dev.jsonl
 ```
 
-## Методы исследования
+Анализ сохранённых Kubernetes captures:
 
-- A — анализ отдельных признаков.
-- B — корреляция событий.
-- B_context — корреляция и детерминированный контекст.
-- C — ограниченная корректировка оценки посредством LLM.
+```powershell
+uv run --env-file .env kuberisk-live `
+    --captures captures/kuberisk-captures-v040 `
+    --llm `
+    --output results/live.jsonl
+```
 
-Порог классификации: кандидат и L >= 4.
+Runtime-эксперименты выполняются отдельно в лабораторном кластере. См. [docs/experiments.md](docs/experiments.md).
 
-Итоговый риск: R = L × I.
+## Версия
 
-При отказе интеллектуального анализатора
-используется результат B_context.
-
-## Результаты
-
-Результаты экспериментов сохраняются
-в директории `results`.
-
-Сводные файлы содержат SHA-256 исходного
-набора данных и метрики классификации.
-
-На первом этапе проводится smoke-тест,
-а не независимая научная оценка качества.
-
-## Безопасность
-
-LLM не имеет инструментов исполнения команд.
-
-Реальные Kubernetes Secrets не используются.
-
-Автоматическое применение защитных политик
-на первом этапе отсутствует.
-
-## Нормативная база
-
-См. `docs/traceability.md`.
+Текущая версия приложения и Helm chart: `0.5.1`.

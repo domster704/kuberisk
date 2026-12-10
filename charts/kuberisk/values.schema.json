@@ -1,0 +1,89 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "type": "object",
+  "required": [
+    "image",
+    "hubble",
+    "llm",
+    "sources",
+    "response",
+    "profileDefaults",
+    "profiles"
+  ],
+  "properties": {
+    "image": {
+      "type": "object",
+      "required": ["repository", "tag", "pullPolicy"],
+      "properties": {
+        "repository": {"type": "string", "minLength": 1},
+        "tag": {"type": "string", "minLength": 1},
+        "pullPolicy": {"type": "string", "enum": ["Always", "IfNotPresent", "Never"]}
+      }
+    },
+    "imagePullSecrets": {"type": "array"},
+    "hubble": {
+      "type": "object",
+      "required": ["image", "server"],
+      "properties": {
+        "image": {"type": "string", "minLength": 1},
+        "server": {"type": "string", "minLength": 1}
+      }
+    },
+    "llm": {
+      "type": "object",
+      "required": ["existingSecret", "baseUrl", "model", "timeout", "reasoningEffort", "responseFormat"],
+      "properties": {
+        "existingSecret": {"type": "string", "minLength": 1},
+        "baseUrl": {"type": "string", "pattern": "^https?://"},
+        "model": {"type": "string", "minLength": 1},
+        "timeout": {"type": "string", "pattern": "^[0-9]+$"},
+        "reasoningEffort": {"type": "string", "enum": ["off", "low", "medium", "high", "xhigh"]},
+        "responseFormat": {"type": "string", "enum": ["text", "json_object", "json_schema"]}
+      }
+    },
+    "sources": {
+      "type": "object",
+      "required": ["tetragon", "audit"],
+      "properties": {
+        "tetragon": {"type": "integer", "minimum": 1},
+        "audit": {"type": "integer", "minimum": 1}
+      }
+    },
+    "response": {
+      "type": "object",
+      "required": ["enabled", "ttlSeconds"],
+      "properties": {
+        "enabled": {"type": "boolean"},
+        "ttlSeconds": {"type": "integer", "minimum": 15, "maximum": 300}
+      }
+    },
+    "profileDefaults": {
+      "type": "object",
+      "required": ["impact", "appBinaries", "allowedNetworks", "allowedSecrets", "allowContainment"],
+      "properties": {
+        "impact": {"type": "integer", "minimum": 1, "maximum": 5},
+        "appBinaries": {"type": "array", "items": {"type": "string"}},
+        "allowedNetworks": {"type": "array", "items": {"type": "string"}},
+        "allowedSecrets": {"type": "array", "items": {"type": "string"}},
+        "allowContainment": {"type": "boolean"}
+      }
+    },
+    "profiles": {
+      "type": "object",
+      "minProperties": 1,
+      "additionalProperties": {
+        "type": "object",
+        "required": ["documentId", "document"],
+        "properties": {
+          "documentId": {"type": "string", "minLength": 1},
+          "document": {"type": "string", "minLength": 1},
+          "impact": {"type": "integer", "minimum": 1, "maximum": 5},
+          "appBinaries": {"type": "array", "items": {"type": "string"}},
+          "allowedNetworks": {"type": "array", "items": {"type": "string"}},
+          "allowedSecrets": {"type": "array", "items": {"type": "string"}},
+          "allowContainment": {"type": "boolean"}
+        }
+      }
+    }
+  }
+}

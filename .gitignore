@@ -227,3 +227,7 @@ __marimo__/
 *.egg-info/
 results/
 experiments/generated/
+# Local experiment and image artifacts
+captures/
+*.tar
+*.zip

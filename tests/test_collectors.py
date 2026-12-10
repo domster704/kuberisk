@@ -3,7 +3,7 @@ from pathlib import Path
 
 import pytest
 
-from kuberisk.application.live_experiment import (
+from kuberisk.application.live import (
     Capture,
     build_profile,
     collect_events,

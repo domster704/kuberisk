@@ -1,4 +1,4 @@
-from kuberisk.application.live_experiment import Capture
+from kuberisk.application.live import Capture
 from kuberisk.domain.models import ProcessEvent
 
 from .base import (

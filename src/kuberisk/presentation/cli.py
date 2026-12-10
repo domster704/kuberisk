@@ -6,13 +6,12 @@ from collections import Counter
 from dataclasses import asdict
 from pathlib import Path
 
-import httpx
-
 from kuberisk.application.evaluate import evaluate, metrics
 from kuberisk.application.ports import Analyzer
+from kuberisk.config import LLMSettings
 from kuberisk.domain.models import Case
 from kuberisk.infrastructure.dataset import generate
-from kuberisk.infrastructure.llm import LLMConfig, OpenAIAnalyzer
+from kuberisk.infrastructure.llm import OpenAIAnalyzer, create_http_session
 
 
 def write(
@@ -157,12 +156,9 @@ async def run(
 
         return
 
-    config = LLMConfig.from_env()
+    config = LLMSettings.from_env()
 
-    async with httpx.AsyncClient(
-        timeout=config.timeout,
-        trust_env=False,
-    ) as client:
+    async with create_http_session(config) as client:
         await replay(
             args.dataset,
             args.output,

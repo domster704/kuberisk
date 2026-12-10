@@ -1,6 +1,6 @@
 import json
 
-from kuberisk.application.live_experiment import Capture
+from kuberisk.application.live import Capture
 from kuberisk.domain.models import FlowEvent
 
 from .base import (

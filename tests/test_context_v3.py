@@ -1,16 +1,18 @@
 import json
 from datetime import timedelta
 
-import httpx
+import aiohttp
 import pytest
+from aiohttp import web
 from pydantic import ValidationError
 
-from kuberisk.application.context_analysis import (
+from kuberisk.application.context import (
     ContextCase,
     evaluate_context,
     summarize,
 )
 from kuberisk.application.ports import AnalysisUnavailable
+from kuberisk.config import LLMSettings
 from kuberisk.domain.authorization import (
     Finding,
     Operation,
@@ -21,14 +23,11 @@ from kuberisk.domain.authorization import (
     semantic_delta,
     validate_report,
 )
-from kuberisk.infrastructure.context_dataset import generate_context
+from kuberisk.infrastructure.datasets.context import generate_context
 from kuberisk.infrastructure.deterministic_analyzer import (
     DeterministicScopeAnalyzer,
 )
-from kuberisk.infrastructure.llm import LLMConfig
-from kuberisk.infrastructure.semantic_analyzer import (
-    SemanticScopeAnalyzer,
-)
+from kuberisk.infrastructure.llm import SemanticScopeAnalyzer
 
 
 def fixture_case() -> ContextCase:
@@ -262,37 +261,24 @@ async def test_fallback() -> None:
 
 
 @pytest.mark.asyncio
-async def test_http_and_risk_change() -> None:
-    """Проверяет JSON Schema, отсутствие меток и влияние ответа на риск."""
+async def test_http_and_risk_change(aiohttp_server) -> None:
+    """Check JSON Schema requests, data minimization and semantic risk changes."""
     case = next(
         case
         for case in generate_context("test", 1)
         if case.family == "operations_paraphrase" and not case.sample.attack
     )
-
     document = case.documents[0]
 
-    def handler(
-        request: httpx.Request,
-    ) -> httpx.Response:
-        """Имитирует корректный ответ интеллектуального анализатора."""
-        body = json.loads(request.content)
-
+    async def handler(request: web.Request) -> web.Response:
+        body = await request.json()
         context = json.loads(body["messages"][1]["content"])
 
-        assert set(context) == {
-            "document",
-            "operations",
-        }
-
+        assert set(context) == {"document", "operations"}
         assert context["document"] == document.text
-
         assert body["response_format"]["type"] == "json_schema"
-
-        assert case.sample.id not in request.content.decode()
-
+        assert case.sample.id not in json.dumps(body)
         assert request.headers["Authorization"] == "Bearer test-key"
-
         assert "tools" not in body
 
         report = ScopeReport(
@@ -306,33 +292,27 @@ async def test_http_and_risk_change() -> None:
             )
         )
 
-        return httpx.Response(
-            200,
-            json={
+        return web.json_response(
+            {
                 "choices": [
                     {
                         "finish_reason": "stop",
-                        "message": {
-                            "content": report.model_dump_json(),
-                        },
-                    },
-                ],
-            },
+                        "message": {"content": report.model_dump_json()},
+                    }
+                ]
+            }
         )
 
-    async with httpx.AsyncClient(
-        transport=httpx.MockTransport(handler),
-    ) as client:
-        analyzer = SemanticScopeAnalyzer(
-            client,
-            LLMConfig(
-                "http://test/v1",
-                "test-key",
-                "model",
-                response_format="json_schema",
-            ),
-        )
+    server = await aiohttp_server(handler)
+    config = LLMSettings(
+        base_url=str(server.make_url("/v1")),
+        api_key="test-key",
+        model="model",
+        response_format="json_schema",
+    )
 
+    async with aiohttp.ClientSession() as client:
+        analyzer = SemanticScopeAnalyzer(client, config)
         result = await evaluate_context(
             case,
             DeterministicScopeAnalyzer(),
@@ -340,8 +320,6 @@ async def test_http_and_risk_change() -> None:
         )
 
     assert result.reports[0]["status"] == "ok"
-
     assert result.deltas["C"] == -1
     assert not result.attacks["C"]
-
     assert result.risks["C"] < result.risks["B_text"]

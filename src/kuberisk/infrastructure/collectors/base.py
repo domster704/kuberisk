@@ -6,7 +6,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
-from kuberisk.application.live_experiment import Capture
+from kuberisk.application.live import Capture
 from kuberisk.domain.models import Event
 
 type JsonObject = dict[str, Any]

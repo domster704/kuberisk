@@ -8,22 +8,22 @@ from math import ceil
 from pathlib import Path
 from statistics import median
 
-import httpx
-
-from kuberisk.application.context_analysis import (
+from kuberisk import __version__
+from kuberisk.application.context import (
     ContextResult,
     ScopeAnalyzer,
     evaluate_context,
     summarize,
 )
-from kuberisk.infrastructure.context_dataset import generate_context
+from kuberisk.config import LLMSettings
+from kuberisk.infrastructure.datasets.context import generate_context
 from kuberisk.infrastructure.deterministic_analyzer import (
     DeterministicScopeAnalyzer,
 )
-from kuberisk.infrastructure.llm import LLMConfig
-from kuberisk.infrastructure.semantic_analyzer import (
+from kuberisk.infrastructure.llm import (
     SEMANTIC_PROMPT,
     SemanticScopeAnalyzer,
+    create_http_session,
 )
 
 
@@ -50,7 +50,7 @@ def append_result(
 async def replay(
     args: argparse.Namespace,
     llm: ScopeAnalyzer | None,
-    config: LLMConfig | None,
+    config: LLMSettings | None,
 ) -> None:
     """Воспроизводит набор и сохраняет результаты сравнения.
 
@@ -116,7 +116,7 @@ async def replay(
         )
 
     summary = {
-        "version": "0.3.1",
+        "version": __version__,
         "split": args.split,
         "variants": args.variants,
         "seed": args.seed,
@@ -184,12 +184,9 @@ async def run(
         await replay(args, None, None)
         return
 
-    config = LLMConfig.from_env()
+    config = LLMSettings.from_env()
 
-    async with httpx.AsyncClient(
-        timeout=config.timeout,
-        trust_env=False,
-    ) as client:
+    async with create_http_session(config) as client:
         await replay(
             args,
             SemanticScopeAnalyzer(

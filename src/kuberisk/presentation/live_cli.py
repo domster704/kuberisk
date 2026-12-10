@@ -5,20 +5,19 @@ from collections import Counter
 from dataclasses import asdict
 from pathlib import Path
 
-import httpx
-
-from kuberisk.application.context_analysis import (
+from kuberisk.application.context import (
     ContextResult,
     ScopeAnalyzer,
     summarize,
 )
-from kuberisk.application.live_experiment import (
+from kuberisk.application.live import (
     SCENARIOS,
     Capture,
     build_profile,
     collect_events,
     evaluate_live,
 )
+from kuberisk.config import LLMSettings
 from kuberisk.domain.rules import strongest_window
 from kuberisk.infrastructure.collectors.audit import AuditCollector
 from kuberisk.infrastructure.collectors.hubble import HubbleCollector
@@ -26,10 +25,7 @@ from kuberisk.infrastructure.collectors.tetragon import TetragonCollector
 from kuberisk.infrastructure.deterministic_analyzer import (
     DeterministicScopeAnalyzer,
 )
-from kuberisk.infrastructure.llm import LLMConfig
-from kuberisk.infrastructure.semantic_analyzer import (
-    SemanticScopeAnalyzer,
-)
+from kuberisk.infrastructure.llm import SemanticScopeAnalyzer, create_http_session
 
 
 async def replay(
@@ -187,12 +183,9 @@ async def run(args: argparse.Namespace) -> None:
         )
         return
 
-    config = LLMConfig.from_env()
+    config = LLMSettings.from_env()
 
-    async with httpx.AsyncClient(
-        timeout=config.timeout,
-        trust_env=False,
-    ) as client:
+    async with create_http_session(config) as client:
         analyzer = SemanticScopeAnalyzer(
             client,
             config,

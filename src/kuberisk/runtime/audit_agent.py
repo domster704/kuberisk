@@ -1,4 +1,3 @@
-"""Читает локальный audit.log, включая смену inode при ротации."""
 import json
 import os
 import time
@@ -6,7 +5,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
-PATH = Path('/audit/audit.log')
+PATH = Path("/audit/audit.log")
 HEARTBEAT_INTERVAL = 5
 RECENT_EVENT_WINDOW = 90
 
@@ -20,8 +19,8 @@ def emit_heartbeat(file_available: bool) -> None:
     print(
         json.dumps(
             {
-                'audit_heartbeat': timestamp().isoformat(),
-                'audit_file_available': file_available,
+                "audit_heartbeat": timestamp().isoformat(),
+                "audit_file_available": file_available,
             }
         ),
         flush=True,
@@ -33,8 +32,8 @@ def emit_error(error: str) -> None:
     print(
         json.dumps(
             {
-                'audit_agent_error': error,
-                'time': timestamp().isoformat(),
+                "audit_agent_error": error,
+                "time": timestamp().isoformat(),
             }
         ),
         flush=True,
@@ -44,44 +43,41 @@ def emit_error(error: str) -> None:
 def project(record: dict[str, Any]) -> dict[str, Any] | None:
     """Оставляет только нужные метаданные лабораторных событий."""
     if not isinstance(record, dict):
-        raise TypeError('audit record is not an object')
+        raise TypeError("audit record is not an object")
 
-    user = record.get('user') or {}
-    obj = record.get('objectRef') or {}
+    user = record.get("user") or {}
+    obj = record.get("objectRef") or {}
 
     if (
-            record.get('stage') != 'ResponseComplete'
-            or user.get('username') != 'system:serviceaccount:security-lab:kuberisk-probe'
-            or obj.get('namespace') != 'security-lab'
-            or obj.get('resource') != 'secrets'
+        record.get("stage") != "ResponseComplete"
+        or user.get("username") != "system:serviceaccount:security-lab:kuberisk-probe"
+        or obj.get("namespace") != "security-lab"
+        or obj.get("resource") != "secrets"
     ):
         return None
 
-    extra = user.get('extra') or {}
-    response = record.get('responseStatus') or {}
-    code = response.get('code')
+    extra = user.get("extra") or {}
+    response = record.get("responseStatus") or {}
+    code = response.get("code")
 
     if not isinstance(code, int):
-        raise ValueError('invalid_response_status')
+        raise ValueError("invalid_response_status")
 
     return {
-        'auditID': record['auditID'],
-        'stage': record['stage'],
-        'stageTimestamp': record['stageTimestamp'],
-        'verb': record['verb'],
-        'objectRef': {
-            key: obj.get(key)
-            for key in ('namespace', 'resource', 'name')
-        },
-        'responseStatus': {'code': code},
-        'impersonatedUser': bool(record.get('impersonatedUser')),
-        'user': {
-            'username': user['username'],
-            'extra': {
+        "auditID": record["auditID"],
+        "stage": record["stage"],
+        "stageTimestamp": record["stageTimestamp"],
+        "verb": record["verb"],
+        "objectRef": {key: obj.get(key) for key in ("namespace", "resource", "name")},
+        "responseStatus": {"code": code},
+        "impersonatedUser": bool(record.get("impersonatedUser")),
+        "user": {
+            "username": user["username"],
+            "extra": {
                 key: extra.get(key)
                 for key in (
-                    'authentication.kubernetes.io/pod-uid',
-                    'authentication.kubernetes.io/pod-name',
+                    "authentication.kubernetes.io/pod-uid",
+                    "authentication.kubernetes.io/pod-name",
                 )
             },
         },
@@ -103,7 +99,7 @@ def main() -> None:
 
     while True:
         try:
-            with PATH.open(encoding='utf-8') as file:
+            with PATH.open(encoding="utf-8") as file:
                 inode = os.fstat(file.fileno()).st_ino
 
                 # Heartbeat отправляется сразу после открытия файла,
@@ -116,20 +112,20 @@ def main() -> None:
                     position = file.tell()
                     line = file.readline()
 
-                    if line and line.endswith('\n'):
+                    if line and line.endswith("\n"):
                         try:
                             result = project(json.loads(line))
 
                             if result:
                                 event_time = datetime.fromisoformat(
-                                    result['stageTimestamp'].replace('Z', '+00:00')
+                                    result["stageTimestamp"].replace("Z", "+00:00")
                                 )
 
                                 if event_time.tzinfo is None:
                                     event_time = event_time.replace(tzinfo=UTC)
 
                                 if event_time >= timestamp() - timedelta(
-                                        seconds=RECENT_EVENT_WINDOW
+                                    seconds=RECENT_EVENT_WINDOW
                                 ):
                                     print(
                                         json.dumps(result, ensure_ascii=False),
@@ -137,7 +133,7 @@ def main() -> None:
                                     )
 
                         except (ValueError, KeyError, TypeError):
-                            emit_error('invalid_record')
+                            emit_error("invalid_record")
 
                         continue
 
@@ -172,5 +168,5 @@ def main() -> None:
             time.sleep(1)
 
 
-if __name__ == '__main__':
+if __name__ == "__main__":
     main()

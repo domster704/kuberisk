@@ -1,0 +1,5 @@
+NS = "security-lab"
+SA = f"system:serviceaccount:{NS}:kuberisk-probe"
+PROFILE = "security.kuberisk.io/profile"
+SUBJECT = "security.kuberisk.io/subject"
+RECEIVER = "security.kuberisk.io/receiver"
