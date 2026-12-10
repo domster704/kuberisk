@@ -1,0 +1,15 @@
+{{- if ne .Release.Namespace "security-system" }}
+{{- fail "Install KubeRisk in security-system" }}
+{{- end }}
+{{- $profiles := dict }}
+{{- range $name, $value := .Values.profiles }}
+{{- $_ := set $profiles $name (mergeOverwrite (deepCopy $.Values.profileDefaults) $value) }}
+{{- end }}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: kuberisk-runtime
+  namespace: {{ .Release.Namespace }}
+data:
+  runtime.json: |
+    {{ dict "sources" .Values.sources "response" .Values.response "profiles" $profiles | toJson }}

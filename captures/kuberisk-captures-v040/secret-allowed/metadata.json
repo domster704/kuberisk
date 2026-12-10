@@ -1,0 +1,14 @@
+{
+  "scenario": "secret-allowed",
+  "namespace": "security-lab",
+  "pod_name": "kuberisk-probe-d96kd",
+  "pod_uid": "5dee013a-3cd3-4fce-b7f1-2373f79ca1d7",
+  "pod_ip": "10.42.3.218",
+  "node_name": "k3s-worker1",
+  "actor": "system:serviceaccount:security-lab:kuberisk-probe",
+  "api_ip": "192.168.69.161",
+  "receiver_ip": "10.42.4.113",
+  "started_at": "2026-12-09T19:59:25Z",
+  "finished_at": "2026-12-09T19:59:29Z",
+  "image_id": "docker.io/library/python@sha256:24350ce1cdf71fde4eb3d42047cb2e822b461d9ec32308138e0fec7d450c4135"
+}

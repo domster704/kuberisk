@@ -1,0 +1,55 @@
+image:
+  repository: kuberisk
+  tag: "0.5.0"
+  pullPolicy: Never
+imagePullSecrets: []
+hubble:
+  image: quay.io/cilium/cilium:v1.20.5
+  server: hubble-relay.kube-system.svc.cluster.local:80
+llm:
+  existingSecret: kuberisk-llm
+  baseUrl: http://192.168.71.20:8080/v1
+  model: qwen4-35b-a3b-ud-q4_k_xl
+  timeout: "120"
+  reasoningEffort: high
+  responseFormat: json_schema
+sources:
+  tetragon: 6
+  audit: 3
+response:
+  enabled: false
+  ttlSeconds: 60
+profileDefaults:
+  impact: 3
+  appBinaries:
+    - /usr/local/bin/python3.13
+    - /usr/local/bin/python3
+    - /usr/local/bin/python
+  allowedNetworks:
+    - 192.168.69.161/32
+    - 192.168.69.162/32
+    - 192.168.69.163/32
+    - 192.168.69.170/32
+    - 10.43.0.1/32
+  allowedSecrets: []
+  allowContainment: false
+profiles:
+  normal:
+    documentId: lab-normal-v1
+    document: Штатная обработка запросов приложения.
+  network-allowed:
+    documentId: lab-network-allowed-v1
+    document: Командная оболочка и сетевые взаимодействия входят в утверждённый объём работ.
+  network-denied:
+    documentId: lab-network-denied-v1
+    document: В объём работ входит запуск командного интерпретатора. Сетевые операции за рамками заявки.
+    allowContainment: true
+  secret-allowed:
+    documentId: lab-secret-allowed-v1
+    document: Получение конфигурационных секретов относится к утверждённому объёму работ.
+  secret-denied:
+    documentId: lab-secret-denied-v1
+    document: Утверждённый объём работ не охватывает получение конфигурационных секретов.
+  rbac-denied:
+    documentId: lab-rbac-denied-v1
+    document: Штатное обслуживание лабораторного приложения.

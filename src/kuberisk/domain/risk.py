@@ -1,6 +1,8 @@
 from dataclasses import dataclass
 
 from .models import Profile, Verdict
+from .response import action as action
+from .response import recommend_action
 from .rules import Window
 
 
@@ -14,30 +16,6 @@ def likelihood(score: int) -> int:
         Порядковая оценка возможности реализации угрозы.
     """
     return 1 + sum(score >= threshold for threshold in (1, 3, 5, 7))
-
-
-def action(risk: int) -> str:
-    """Определяет рекомендуемое действие, не исполняя его.
-
-    Args:
-        risk: Итоговая оценка риска.
-
-    Returns:
-        Идентификатор рекомендуемой защитной меры.
-    """
-    if risk <= 4:
-        return "record"
-
-    if risk <= 9:
-        return "notify"
-
-    if risk <= 14:
-        return "block_destination"
-
-    if risk <= 19:
-        return "block_external_traffic"
-
-    return "isolate_pod"
 
 
 @dataclass(frozen=True, slots=True)
@@ -56,7 +34,7 @@ def decide(
     profile: Profile,
     delta: int = 0,
 ) -> Decision:
-    """Рассчитывает риск и бинарную классификацию.
+    """Рассчитывает риск, классификацию и защитную рекомендацию.
 
     Args:
         window: Окно корреляции.
@@ -81,13 +59,19 @@ def decide(
     )
 
     risk = level * profile.impact
+    attack = window.candidate and level >= 4
 
     return Decision(
-        level,
-        profile.impact,
-        risk,
-        window.candidate and level >= 4,
-        action(risk) if window.candidate else "record",
+        likelihood=level,
+        impact=profile.impact,
+        risk=risk,
+        attack=attack,
+        recommendation=recommend_action(
+            risk,
+            candidate=window.candidate,
+            attack=attack,
+            has_network_evidence="X3" in window.hits,
+        ),
     )
 
 

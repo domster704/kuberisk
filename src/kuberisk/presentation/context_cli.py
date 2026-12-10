@@ -116,7 +116,7 @@ async def replay(
         )
 
     summary = {
-        "version": "0.3.0",
+        "version": "0.3.1",
         "split": args.split,
         "variants": args.variants,
         "seed": args.seed,

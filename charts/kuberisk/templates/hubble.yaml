@@ -1,0 +1,43 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: kuberisk-hubble
+  namespace: security-system
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: kuberisk-hubble
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: kuberisk-hubble
+    spec:
+      automountServiceAccountToken: false
+      nodeSelector:
+        node-role.kubernetes.io/worker: worker
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: hubble
+          image: {{ .Values.hubble.image | quote }}
+          command: [/usr/bin/hubble]
+          args: ["--server", {{ .Values.hubble.server | quote }}, "observe", "--follow", "--since", "10s", "--from-pod", "security-lab/kr-", "--output", "jsonpb"]
+          readinessProbe:
+            exec:
+              command: [/usr/bin/hubble, --server, {{ .Values.hubble.server | quote }}, status]
+            periodSeconds: 10
+            timeoutSeconds: 5
+          resources:
+            requests: {cpu: 50m, memory: 64Mi}
+            limits: {cpu: 500m, memory: 256Mi}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]

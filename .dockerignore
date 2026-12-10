@@ -1,0 +1,13 @@
+.git
+.venv
+.env
+.env.*
+results
+captures
+experiments/generated
+__pycache__
+**/__pycache__
+*.tar
+*.zip
+
+**/*.egg-info

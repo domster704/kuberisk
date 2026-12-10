@@ -1,0 +1,63 @@
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  name: securityincidents.security.kuberisk.io
+  annotations:
+    argocd.argoproj.io/sync-options: Prune=false,Delete=false
+    helm.sh/resource-policy: keep
+spec:
+  group: security.kuberisk.io
+  scope: Namespaced
+  names:
+    plural: securityincidents
+    singular: securityincident
+    kind: SecurityIncident
+    shortNames: [si]
+  versions:
+    - name: v1alpha1
+      served: true
+      storage: true
+      additionalPrinterColumns:
+        - name: Pod
+          type: string
+          jsonPath: .spec.pod.name
+        - name: Risk
+          type: integer
+          jsonPath: .spec.risk
+        - name: Attack
+          type: boolean
+          jsonPath: .spec.attack
+        - name: Response
+          type: string
+          jsonPath: .spec.response.state
+        - name: Age
+          type: date
+          jsonPath: .metadata.creationTimestamp
+      schema:
+        openAPIV3Schema:
+          type: object
+          required: [spec]
+          properties:
+            spec:
+              type: object
+              x-kubernetes-preserve-unknown-fields: true
+              required: [pod, risk, attack, response, features]
+              properties:
+                pod:
+                  type: object
+                  required: [name, uid, profile]
+                  properties:
+                    name: {type: string}
+                    uid: {type: string}
+                    profile: {type: string}
+                risk: {type: integer, minimum: 1, maximum: 25}
+                attack: {type: boolean}
+                features:
+                  type: array
+                  items: {type: string}
+                response:
+                  type: object
+                  x-kubernetes-preserve-unknown-fields: true
+                  required: [state]
+                  properties:
+                    state: {type: string}

@@ -1,0 +1,123 @@
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: kuberisk-probe
+  namespace: security-lab
+  labels:
+    app.kubernetes.io/part-of: kuberisk-lab
+---
+apiVersion: v1
+kind: Secret
+metadata:
+  name: kuberisk-fixture
+  namespace: security-lab
+  labels:
+    app.kubernetes.io/part-of: kuberisk-lab
+type: Opaque
+stringData:
+  value: synthetic-test-data
+---
+apiVersion: v1
+kind: Secret
+metadata:
+  name: kuberisk-denied
+  namespace: security-lab
+  labels:
+    app.kubernetes.io/part-of: kuberisk-lab
+type: Opaque
+stringData:
+  value: another-synthetic-value
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: kuberisk-probe
+  namespace: security-lab
+  labels:
+    app.kubernetes.io/part-of: kuberisk-lab
+rules:
+  - apiGroups: [ "" ]
+    resources: [ "secrets" ]
+    resourceNames: [ "kuberisk-fixture" ]
+    verbs: [ "get" ]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: kuberisk-probe
+  namespace: security-lab
+  labels:
+    app.kubernetes.io/part-of: kuberisk-lab
+subjects:
+  - kind: ServiceAccount
+    name: kuberisk-probe
+    namespace: security-lab
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: kuberisk-probe
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: kuberisk-receiver
+  namespace: security-lab
+  labels:
+    app.kubernetes.io/part-of: kuberisk-lab
+    app.kubernetes.io/component: receiver
+spec:
+  automountServiceAccountToken: false
+
+  nodeSelector:
+    kubernetes.io/hostname: k3s-worker2
+
+  securityContext:
+    runAsNonRoot: true
+    runAsUser: 10001
+    seccompProfile:
+      type: RuntimeDefault
+
+  containers:
+    - name: receiver
+      image: python:3.13-slim-bookworm
+      imagePullPolicy: IfNotPresent
+
+      command:
+        - /usr/local/bin/python3.13
+        - "-u"
+        - "-c"
+
+      args:
+        - |
+          from http.server import BaseHTTPRequestHandler, HTTPServer
+
+          class Handler(BaseHTTPRequestHandler):
+              def do_GET(self):
+                  self.send_response(200)
+                  self.end_headers()
+                  self.wfile.write(b"kuberisk-lab-ok")
+
+          HTTPServer(("0.0.0.0", 8080), Handler).serve_forever()
+
+      ports:
+        - name: http
+          containerPort: 8080
+
+      readinessProbe:
+        httpGet:
+          path: /
+          port: http
+
+      securityContext:
+        allowPrivilegeEscalation: false
+        readOnlyRootFilesystem: true
+        capabilities:
+          drop: [ "ALL" ]
+
+      resources:
+        requests:
+          cpu: 25m
+          memory: 32Mi
+        limits:
+          cpu: 250m
+          memory: 128Mi
