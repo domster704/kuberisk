@@ -1,8 +1,10 @@
+
 apiVersion: v1
 kind: ServiceAccount
 metadata:
   name: kuberisk-controller
   namespace: security-system
+
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: Role
@@ -11,11 +13,18 @@ metadata:
   namespace: kube-system
 rules:
   - apiGroups: [""]
-    resources: [pods]
-    verbs: [get, list]
+    resources:
+      - pods
+    verbs:
+      - get
+      - list
+
   - apiGroups: [""]
-    resources: [pods/log]
-    verbs: [get]
+    resources:
+      - pods/log
+    verbs:
+      - get
+
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding
@@ -30,6 +39,7 @@ roleRef:
   apiGroup: rbac.authorization.k8s.io
   kind: Role
   name: kuberisk-tetragon-reader
+
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: Role
@@ -38,11 +48,18 @@ metadata:
   namespace: security-system
 rules:
   - apiGroups: [""]
-    resources: [pods]
-    verbs: [get, list]
+    resources:
+      - pods
+    verbs:
+      - get
+      - list
+
   - apiGroups: [""]
-    resources: [pods/log]
-    verbs: [get]
+    resources:
+      - pods/log
+    verbs:
+      - get
+
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding
@@ -57,6 +74,7 @@ roleRef:
   apiGroup: rbac.authorization.k8s.io
   kind: Role
   name: kuberisk-log-reader
+
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: Role
@@ -65,14 +83,40 @@ metadata:
   namespace: security-lab
 rules:
   - apiGroups: [""]
-    resources: [pods]
-    verbs: [get, list]
-  - apiGroups: [security.kuberisk.io]
-    resources: [securityincidents]
-    verbs: [get, list, create, patch]
-  - apiGroups: [cilium.io]
-    resources: [ciliumnetworkpolicies]
-    verbs: [get, list, delete{{ if .Values.response.enabled }}, create{{ end }}]
+    resources:
+      - pods
+    verbs:
+      - get
+      - list
+
+  - apiGroups:
+      - security.kuberisk.io
+    resources:
+      - securityincidents
+    verbs:
+      - get
+      - list
+      - create
+      - patch
+
+  - apiGroups:
+      - cilium.io
+    resources:
+      - ciliumnetworkpolicies
+    verbs:
+      - get
+      - list
+      - delete
+
+  {{ if .Values.response.enabled }}
+  - apiGroups:
+      - cilium.io
+    resources:
+      - ciliumnetworkpolicies
+    verbs:
+      - create
+  {{ end }}
+
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding
