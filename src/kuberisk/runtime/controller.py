@@ -4,16 +4,14 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
-import logging
 import time
-from collections import Counter
-from dataclasses import asdict
+from collections import Counter, deque
+from dataclasses import asdict, dataclass, field
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from uuid import UUID
 
 import httpx
-
 from kuberisk.application.ports import AnalysisUnavailable
 from kuberisk.domain.authorization import (
     PolicyDocument, observed_operations, semantic_delta, validate_report,
@@ -33,7 +31,20 @@ POLICIES = f'/apis/cilium.io/v2/namespaces/{NS}/ciliumnetworkpolicies'
 MANAGED = 'security.kuberisk.io/managed'
 EXPIRES = 'security.kuberisk.io/expires-at'
 SYSTEM = 'security-system'
-LOG = logging.getLogger('kuberisk')
+
+
+@dataclass(slots=True)
+class SourceBatch:
+    """Частичный результат одного источника телеметрии."""
+    records: list[tuple[str, Json]] = field(default_factory=list)
+    issues: list[str] = field(default_factory=list)
+    audit_agents: dict[str, tuple[bool, str]] = field(default_factory=dict)
+    loss_markers: list[tuple[str, int]] = field(default_factory=list)
+    healthy: bool = False
+
+    @property
+    def detail(self) -> str:
+        return '; '.join(self.issues[:8]) if self.issues else 'ok'
 
 
 def emit(event: str, **fields: object) -> None:
@@ -161,36 +172,156 @@ class Controller:
         self.done: dict[str, str] = {}
         self.queued: set[str] = set()
         self.queue: asyncio.Queue[tuple[Json, Window, str]] = asyncio.Queue(maxsize=64)
-        self.last_ok = 0.0
         self.last_cleanup = 0.0
-        self.healthy = False
         self.counts = Counter()
+
+        self.source_status = {
+            name: {'healthy': False, 'checked': 0.0, 'detail': 'not_started', 'last_log': 0.0}
+            for name in ('tetragon', 'hubble', 'audit', 'targets', 'controller', 'cleanup')
+        }
+        self.audit_agents: dict[str, dict[str, object]] = {}
+        self.seen_hubble_loss_ids: set[str] = set()
+        self.hubble_loss_order: deque[str] = deque()
+        self.seen_invalid_record_ids: set[str] = set()
+        self.invalid_record_order: deque[str] = deque()
+        self.last_hubble_loss = 0.0
+        self.overloaded_until = 0.0
+
         ttl = config['response']['ttlSeconds']
         if not isinstance(ttl, int) or not 15 <= ttl <= 300:
             raise ValueError('TTL must be in 15..300 seconds')
 
+    def set_source_health(self, name: str, healthy: bool, detail: str) -> None:
+        """Обновляет состояние источника и ограничивает повторяющиеся сообщения."""
+        now = time.monotonic()
+        status = self.source_status[name]
+        previous = status['healthy']
+        first_check = not status['checked']
+        status.update(healthy=healthy, checked=now, detail=detail[:300])
+
+        should_log = (first_check or previous != healthy
+                      or (not healthy and now - status['last_log'] >= 30))
+        if should_log:
+            emit('source_health', source=name, healthy=healthy, detail=detail[:300])
+            status['last_log'] = now
+            if not healthy:
+                self.counts['cleanup_errors' if name == 'cleanup' else 'collection_errors'] += 1
+
+    def update_audit_agents(self, agents: dict[str, tuple[bool, str]]) -> None:
+        """Обновляет состояние каждого Audit Agent отдельно."""
+        now = time.monotonic()
+        current = {}
+        for name, (healthy, detail) in agents.items():
+            previous = self.audit_agents.get(name)
+            current[name] = {'healthy': healthy, 'checked': now, 'detail': detail}
+            if previous is None or previous['healthy'] != healthy:
+                emit('audit_agent_health', pod=name, healthy=healthy, detail=detail)
+        self.audit_agents = current
+
+    def register_hubble_losses(self, batch: SourceBatch) -> None:
+        """Учитывает каждое сообщение о потере событий Hubble только один раз."""
+        now = time.monotonic()
+        for marker, count in batch.loss_markers:
+            if marker in self.seen_hubble_loss_ids:
+                continue
+            if len(self.hubble_loss_order) >= 4096:
+                old_marker = self.hubble_loss_order.popleft()
+                self.seen_hubble_loss_ids.discard(old_marker)
+            self.hubble_loss_order.append(marker)
+            self.seen_hubble_loss_ids.add(marker)
+            self.last_hubble_loss = now
+            self.counts['hubble_lost_events'] += count
+            emit('telemetry_loss', source='hubble', lost_events=count, marker=marker[:16])
+
+    def reject_record(self, source: str, record: Json, exc: Exception) -> None:
+        """Учитывает некорректную запись один раз, не прерывая сбор остальных."""
+        marker = hashlib.sha256(
+            (source + ':' + json.dumps(record, sort_keys=True, ensure_ascii=False,
+                                       default=str)).encode()
+        ).hexdigest()
+        if marker in self.seen_invalid_record_ids:
+            return
+        if len(self.invalid_record_order) >= 4096:
+            old_marker = self.invalid_record_order.popleft()
+            self.seen_invalid_record_ids.discard(old_marker)
+        self.invalid_record_order.append(marker)
+        self.seen_invalid_record_ids.add(marker)
+        self.counts['invalid_events'] += 1
+        emit('event_rejected', source=source, error=type(exc).__name__, marker=marker[:16])
+
     def ready(self) -> bool:
-        return (self.healthy and time.monotonic() - self.last_ok < 15
-                and time.monotonic() - self.last_cleanup < 15)
+        """Ready только при исправных источниках, Audit Agents и очистке политик."""
+        now = time.monotonic()
+        for status in self.source_status.values():
+            checked = status['checked']
+            if not status['healthy'] or not checked or now - checked > 15:
+                return False
+        if not self.audit_agents:
+            return False
+        for agent in self.audit_agents.values():
+            checked = agent['checked']
+            if not agent['healthy'] or not checked or now - checked > 15:
+                return False
+        if now - self.last_cleanup > 15 or now < self.overloaded_until:
+            return False
+        return True
 
     async def source(self, kind: str, namespace: str, selector: str, container: str,
-                     expected: int) -> list[tuple[str, Json]]:
-        """Читает все ожидаемые реплики источника, не только одну."""
-        pods = await self.kube.list(f'/api/v1/namespaces/{namespace}/pods', labelSelector=selector)
+                     expected: int) -> SourceBatch:
+        """Читает все реплики; сбой одного Pod не отменяет остальные."""
+        pods = await self.kube.list(f'/api/v1/namespaces/{namespace}/pods',
+                                    labelSelector=selector)
         ready = [pod for pod in pods if is_ready(pod)]
+        batch = SourceBatch()
+
+        if len(pods) != expected:
+            batch.issues.append(f'{kind}:pods={len(pods)}, expected={expected}')
         if len(ready) != expected:
-            raise RuntimeError(f'{kind}: ready={len(ready)}, expected={expected}')
-        logs = await asyncio.gather(*(self.kube.logs(namespace, p['metadata']['name'], container)
-                                      for p in ready))
+            batch.issues.append(f'{kind}:ready={len(ready)}, expected={expected}')
+
+        for pod in pods:
+            if not is_ready(pod) and kind == 'audit':
+                batch.audit_agents[pod['metadata']['name']] = (False, 'pod_not_ready')
+
+        logs = await asyncio.gather(
+            *(self.kube.logs(namespace, pod['metadata']['name'], container) for pod in ready),
+            return_exceptions=True,
+        )
         now = datetime.now(UTC)
-        return [(kind, record) for content in logs for record in rows(kind, content, now)]
+
+        for pod, content in zip(ready, logs):
+            name = pod['metadata']['name']
+            if isinstance(content, Exception):
+                detail = f'logs_unavailable:{type(content).__name__}'
+                batch.issues.append(f'{name}:{detail}')
+                if kind == 'audit':
+                    batch.audit_agents[name] = (False, detail)
+                continue
+
+            parsed = rows(kind, content, now)
+            batch.records.extend((kind, record) for record in parsed.records)
+            batch.issues.extend(f'{name}:{issue}' for issue in parsed.issues)
+
+            if kind == 'audit':
+                healthy = not parsed.issues
+                detail = ';'.join(parsed.issues) if parsed.issues else 'ok'
+                batch.audit_agents[name] = (healthy, detail)
+            elif kind == 'hubble':
+                batch.loss_markers.extend(parsed.loss_markers)
+
+        batch.healthy = (len(pods) == expected and len(ready) == expected
+                         and not batch.issues)
+        if kind == 'audit':
+            batch.healthy = (batch.healthy and len(batch.audit_agents) == expected
+                             and all(healthy for healthy, _ in batch.audit_agents.values()))
+        return batch
 
     async def poll(self) -> None:
-        """Непрерывный сбор с перекрытием интервалов и дедупликацией."""
+        """Непрерывный сбор; сбой одного источника не прерывает остальные."""
         while True:
             try:
                 cfg = self.config['sources']
-                batches = await asyncio.gather(
+                results = await asyncio.gather(
                     self.source('tetragon', 'kube-system', 'app.kubernetes.io/name=tetragon',
                                 'export-stdout', cfg['tetragon']),
                     self.source('hubble', SYSTEM, 'app.kubernetes.io/name=kuberisk-hubble',
@@ -198,32 +329,78 @@ class Controller:
                     self.source('audit', SYSTEM, 'app.kubernetes.io/name=kuberisk-audit',
                                 'audit', cfg['audit']),
                     self.kube.list(PODS),
+                    return_exceptions=True,
                 )
-                pods = [p for p in batches[3] if monitored(p, self.config)]
-                live = {p['metadata']['uid'] for p in pods}
+
+                batches: dict[str, SourceBatch] = {}
+                for kind, result in zip(('tetragon', 'hubble', 'audit'), results[:3]):
+                    if isinstance(result, Exception):
+                        self.set_source_health(kind, False,
+                                               f'{type(result).__name__}:{str(result)[:200]}')
+                        continue
+
+                    batch = result
+                    batches[kind] = batch
+                    if kind == 'audit':
+                        self.update_audit_agents(batch.audit_agents)
+
+                    if kind == 'hubble':
+                        self.register_hubble_losses(batch)
+                        recent_loss = (self.last_hubble_loss > 0
+                                       and time.monotonic() - self.last_hubble_loss < 15)
+                        healthy = batch.healthy and not recent_loss
+                        detail = 'recent_hubble_event_loss' if recent_loss and batch.healthy else batch.detail
+                    else:
+                        healthy, detail = batch.healthy, batch.detail
+
+                    self.set_source_health(kind, healthy, detail)
+
+                pod_result = results[3]
+                if isinstance(pod_result, Exception):
+                    detail = f'{type(pod_result).__name__}:{str(pod_result)[:200]}'
+                    self.set_source_health('targets', False, detail)
+                    self.set_source_health('controller', False, 'unable_to_list_lab_pods')
+                    await asyncio.sleep(3)
+                    continue
+
+                self.set_source_health('targets', True, 'ok')
+                pods = [pod for pod in pod_result if monitored(pod, self.config)]
+                live = {pod['metadata']['uid'] for pod in pods}
                 now = datetime.now(UTC)
+
                 self.events = {uid: values for uid, values in self.events.items() if uid in live}
                 self.done = {name: uid for name, uid in self.done.items() if uid in live}
+
                 for pod in pods:
                     uid = pod['metadata']['uid']
                     values = self.events.setdefault(uid, {})
-                    for batch in batches[:3]:
-                        for source, record in batch:
-                            event = normalize(source, record, pod, now)
+
+                    # Используем все доступные записи, даже если другой источник
+                    # в этом цикле сообщил о проблеме.
+                    for batch in batches.values():
+                        for source_name, record in batch.records:
+                            try:
+                                event = normalize(source_name, record, pod, now)
+                            except Exception as exc:
+                                self.reject_record(source_name, record, exc)
+                                continue
+
                             if event is not None and event.id not in values:
                                 values[event.id] = event
                                 self.counts[f'events_{event.kind}'] += 1
                                 emit('observed', pod=pod['metadata']['name'], kind=event.kind,
-                                     id=event.id, binary=event.binary if isinstance(event, ProcessEvent) else None,
+                                     id=event.id,
+                                     binary=event.binary if isinstance(event, ProcessEvent) else None,
                                      code=event.code if isinstance(event, AuditEvent) else None,
                                      verdict=event.verdict if isinstance(event, FlowEvent) else None,
                                      destination=str(event.destination) if isinstance(event, FlowEvent) else None)
+
                     self.events[uid] = {key: event for key, event in values.items()
                                         if event.time >= now - timedelta(seconds=70)}
                     if len(self.events[uid]) > 1024:
                         self.events[uid].clear()
                         raise RuntimeError('Per-pod buffer overflow')
-                self.healthy, self.last_ok = True, time.monotonic()
+
                 current = set()
                 for pod in pods:
                     uid = pod['metadata']['uid']
@@ -231,24 +408,31 @@ class Controller:
                     window = strongest_window(tuple(self.events[uid].values()), profile)
                     if not window.candidate:
                         continue
+
                     name = incident_name(uid, window)
                     current.add(name)
                     if name in self.done or name in self.queued:
                         continue
+
                     first = self.pending.setdefault(name, time.monotonic())
                     if time.monotonic() - first < 5:
                         continue
+
                     if self.queue.full():
-                        self.healthy = False
+                        self.overloaded_until = max(self.overloaded_until, time.monotonic() + 15)
                         self.counts['queue_full'] += 1
                         continue
+
                     self.queued.add(name)
                     self.queue.put_nowait((pod, window, name))
+
                 self.pending = {name: first for name, first in self.pending.items() if name in current}
+                self.set_source_health('controller', True, 'ok')
+
             except Exception as exc:
-                self.healthy = False
-                self.counts['collection_errors'] += 1
-                emit('collection_error', error=type(exc).__name__, detail=str(exc)[:300])
+                self.set_source_health('controller', False,
+                                       f'{type(exc).__name__}:{str(exc)[:200]}')
+
             await asyncio.sleep(3)
 
     async def target(self, pod: Json) -> tuple[Json, Json] | None:
@@ -260,6 +444,7 @@ class Controller:
                 or current['metadata']['labels'].get(SUBJECT) != meta['labels'][SUBJECT]
                 or current['metadata']['labels'].get(PROFILE) != meta['labels'][PROFILE]):
             return None
+
         selected = await self.kube.list(PODS, labelSelector=f'{SUBJECT}={meta["labels"][SUBJECT]}')
         receivers = await self.kube.list(PODS, labelSelector=f'{RECEIVER}=lab')
         if (len(selected) != 1 or selected[0]['metadata']['uid'] != meta['uid']
@@ -274,6 +459,7 @@ class Controller:
         """Публикует инцидент до попытки воздействия на сеть."""
         if await self.kube.get(f'{INCIDENTS}/{name}') is not None:
             return
+
         meta = pod['metadata']
         cfg = self.config['profiles'][meta['labels'][PROFILE]]
         profile = make_profile(pod, cfg)
@@ -284,7 +470,7 @@ class Controller:
         body = {'apiVersion': 'security.kuberisk.io/v1alpha1', 'kind': 'SecurityIncident',
                 'metadata': {'name': name, 'namespace': NS, 'labels': {MANAGED: 'true'}},
                 'spec': {**result, 'pod': {'name': meta['name'], 'uid': meta['uid'],
-                                         'profile': meta['labels'][PROFILE]},
+                                           'profile': meta['labels'][PROFILE]},
                          'risk': c['risk'], 'attack': c['attack'], 'features': sorted(window.hits),
                          'score': window.score, 'response': {'state': 'pending'},
                          'firstEventAt': min(e.time for e in window.events).isoformat(),
@@ -293,9 +479,11 @@ class Controller:
         if not await self.kube.create(INCIDENTS, body):
             return
         self.counts['incidents'] += 1
+
         try:
             target = await self.target(pod) if cfg.get('allowContainment') is True else None
-            fresh = datetime.now(UTC) - min(e.time for e in window.events if e.id in window.evidence) < timedelta(seconds=60)
+            fresh = datetime.now(UTC) - min(e.time for e in window.events if e.id in window.evidence) < timedelta(
+                seconds=60)
             if target and containment_gate(window, c, result['scopes']['C'], result['llmStatus'],
                                            cfg, self.ready() and fresh, target[1]['status']['podIP']):
                 if not self.config['response']['enabled']:
@@ -313,6 +501,7 @@ class Controller:
                 response['reason'] = 'llm_not_validated'
         except Exception as exc:
             response = {'state': 'error', 'action': 'notify', 'reason': type(exc).__name__}
+
         await self.kube.patch(f'{INCIDENTS}/{name}', {'spec': {'response': response}})
         emit('incident', name=name, pod=meta['name'], risk=c['risk'], attack=c['attack'], response=response)
 
@@ -341,13 +530,16 @@ class Controller:
                 expired = datetime.fromisoformat(meta['annotations'][EXPIRES]) <= datetime.now(UTC)
             except (KeyError, ValueError, TypeError):
                 expired = True
+
             if expired or not self.config['response']['enabled']:
                 await self.kube.delete(f'{POLICIES}/{meta["name"]}', meta['uid'])
                 remaining = await self.kube.get(f'{POLICIES}/{meta["name"]}')
                 if remaining is None or remaining['metadata']['uid'] != meta['uid']:
                     self.counts['policies_removed'] += 1
                     emit('policy_removed', name=meta['name'])
+
         self.last_cleanup = time.monotonic()
+        self.set_source_health('cleanup', True, 'ok')
 
     async def janitor(self) -> None:
         """Удаляет истёкшие политики независимо от скорости LLM."""
@@ -356,8 +548,8 @@ class Controller:
                 await self.reap_once()
             except Exception as exc:
                 self.last_cleanup = 0.0
-                self.counts['cleanup_errors'] += 1
-                emit('cleanup_error', error=type(exc).__name__)
+                self.set_source_health('cleanup', False,
+                                       f'{type(exc).__name__}:{str(exc)[:200]}')
             await asyncio.sleep(2)
 
     async def http(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
@@ -370,12 +562,23 @@ class Controller:
             if path == b'/readyz' and not self.ready():
                 status, content = '503 Service Unavailable', 'not ready\n'
             elif path == b'/metrics':
+                now = time.monotonic()
                 metrics = {'ready': int(self.ready()), 'queue_depth': self.queue.qsize(), **self.counts}
+                for name, source_status in self.source_status.items():
+                    checked = source_status['checked']
+                    metrics[f'source_{name}_healthy'] = int(
+                        source_status['healthy'] and checked and now - checked <= 15)
+                metrics['audit_agents_total'] = len(self.audit_agents)
+                metrics['audit_agents_healthy'] = sum(
+                    agent['healthy'] and now - agent['checked'] <= 15
+                    for agent in self.audit_agents.values())
                 content = ''.join(f'kuberisk_{key} {value}\n' for key, value in metrics.items())
             elif path not in {b'/healthz', b'/readyz'}:
                 status, content = '404 Not Found', 'not found\n'
+
             payload = content.encode()
-            writer.write(f'HTTP/1.1 {status}\r\nContent-Type: text/plain\r\nContent-Length: {len(payload)}\r\nConnection: close\r\n\r\n'.encode() + payload)
+            writer.write(
+                f'HTTP/1.1 {status}\r\nContent-Type: text/plain\r\nContent-Length: {len(payload)}\r\nConnection: close\r\n\r\n'.encode() + payload)
             await writer.drain()
         except (TimeoutError, asyncio.IncompleteReadError, asyncio.LimitOverrunError, IndexError, OSError):
             pass
