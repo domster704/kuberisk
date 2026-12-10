@@ -1,0 +1,15 @@
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: kuberisk-probe
+  namespace: security-lab
+  labels:
+    app.kubernetes.io/part-of: kuberisk-lab
+subjects:
+  - kind: ServiceAccount
+    name: kuberisk-probe
+    namespace: security-lab
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: kuberisk-probe

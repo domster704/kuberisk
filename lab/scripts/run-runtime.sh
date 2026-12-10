@@ -2,15 +2,23 @@
 # Сквозной эксперимент. Запускать с административной машины с kubectl и jq.
 set -euo pipefail
 umask 077
-DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+LAB_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+if [[ -f "${LAB_ROOT}/config/lab.env" ]]; then
+  set -a
+  # shellcheck disable=SC1091
+  source "${LAB_ROOT}/config/lab.env"
+  set +a
+fi
 NS=security-lab
 SYSTEM=security-system
-API_IP=192.168.69.161
+API_IP="${LAB_API_IP:-192.168.69.161}"
+PROBE_NODE="${LAB_PROBE_NODE:-k3s-worker1}"
+RECEIVER_NODE="${LAB_RECEIVER_NODE:-k3s-worker2}"
 MODE="${MODE:-active}" # dry | active | failure
 REPEATS="${REPEATS:-1}"
 KEEP_PODS="${KEEP_PODS:-0}"
 RESTART_DURING_BLOCK="${RESTART_DURING_BLOCK:-0}"
-OUT="${1:-runtime-results-$(date -u +%Y%m%dT%H%M%SZ)}"
+OUT="${1:-${LAB_RUNTIME_OUTPUT:-runtime-results-$(date -u +%Y%m%dT%H%M%SZ)}}"
 case "$MODE" in dry|active|failure) ;; *) echo 'MODE must be dry, active or failure'; exit 1;; esac
 [[ "$REPEATS" =~ ^[1-9][0-9]*$ ]]
 [[ ! -e "$OUT" ]] || { echo "Already exists: $OUT"; exit 1; }
@@ -20,10 +28,12 @@ kubectl -n "$SYSTEM" rollout status deployment/kuberisk-controller --timeout=300
 kubectl -n "$SYSTEM" rollout status deployment/kuberisk-hubble --timeout=300s
 kubectl -n "$SYSTEM" rollout status daemonset/kuberisk-audit --timeout=300s
 kubectl -n "$NS" create configmap kuberisk-runtime-probe-code \
-  --from-file="probe.py=$DIR/probe.py" --from-file="runtime_probe.py=$DIR/runtime_probe.py" \
+  --from-file="probe.py=$LAB_ROOT/probes/probe.py" --from-file="runtime_probe.py=$LAB_ROOT/probes/runtime_probe.py" \
   --dry-run=client -o yaml | kubectl apply -f -
 kubectl -n "$NS" label configmap kuberisk-runtime-probe-code app.kubernetes.io/part-of=kuberisk-lab --overwrite
-kubectl apply -f "$DIR/resources.yaml"
+kubectl apply -f "$LAB_ROOT/manifests/base/"
+sed "s/__RECEIVER_NODE__/${RECEIVER_NODE}/g" \
+  "$LAB_ROOT/manifests/receiver/receiver.yaml" | kubectl apply -f -
 kubectl -n "$NS" label pod kuberisk-receiver security.kuberisk.io/receiver=lab --overwrite
 kubectl -n "$NS" wait --for=condition=Ready pod/kuberisk-receiver --timeout=300s
 RECEIVER_IP="$(kubectl -n "$NS" get pod kuberisk-receiver -o jsonpath='{.status.podIP}')"
@@ -75,7 +85,7 @@ for repeat in $(seq 1 "$REPEATS"); do
     subject="$(cat /proc/sys/kernel/random/uuid)"
     sed -e "s/__POD__/$pod/g" -e "s/__PROFILE__/$scenario/g" -e "s/__SUBJECT__/$subject/g" \
       -e "s/__MODE__/$operation/g" -e "s/__RECEIVER_IP__/$RECEIVER_IP/g" -e "s/__API_IP__/$API_IP/g" \
-      "$DIR/runtime-probe-pod.yaml" | kubectl create -f -
+      <(sed "s/__PROBE_NODE__/${PROBE_NODE}/g" "$LAB_ROOT/manifests/probes/runtime-probe.yaml") | kubectl create -f -
     pods[$scenario]="$pod"
   done
   for scenario in normal network-allowed network-denied secret-allowed secret-denied rbac-denied; do
@@ -171,6 +181,6 @@ for repeat in $(seq 1 "$REPEATS"); do
   fi
   echo "Round $repeat/$REPEATS saved: $RUN_DIR"
 done
-python3 "$DIR/summarize-runtime.py" "$OUT" > "$OUT/summary.json"
+python3 "$LAB_ROOT/tools/summarize_runtime.py" "$OUT" > "$OUT/summary.json"
 cat "$OUT/summary.json"
 jq -e '(.failed_checks | length) == 0 and (.unexpected_incidents | length) == 0 and .false_policy_creations == 0' "$OUT/summary.json" >/dev/null

@@ -3,15 +3,23 @@
 set -euo pipefail
 umask 077
 
-LAB_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+LAB_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 
-OUT="${1:-/root/kuberisk-captures-v040}"
+if [[ -f "${LAB_ROOT}/config/lab.env" ]]; then
+    set -a
+    # shellcheck disable=SC1091
+    source "${LAB_ROOT}/config/lab.env"
+    set +a
+fi
+
+OUT="${1:-${LAB_CAPTURE_OUTPUT:-/root/kuberisk-captures-v040}}"
 NS="security-lab"
-NODE="k3s-worker1"
-API_IP="192.168.69.161"
+NODE="${LAB_PROBE_NODE:-k3s-worker1}"
+RECEIVER_NODE="${LAB_RECEIVER_NODE:-k3s-worker2}"
+API_IP="${LAB_API_IP:-192.168.69.161}"
 
 ACTOR="system:serviceaccount:${NS}:kuberisk-probe"
-AUDIT_LOG="/var/lib/rancher/k3s/server/logs/audit.log"
+AUDIT_LOG="${LAB_AUDIT_LOG:-/var/lib/rancher/k3s/server/logs/audit.log}"
 
 if [[ "$(hostname -s)" != "k3s-cp1" ]]; then
     echo "Запусти скрипт на k3s-cp1"
@@ -82,7 +90,7 @@ timeout 30s "${HUBBLE[@]}" status
 echo "Создание лабораторного окружения..."
 
 kubectl -n "$NS" create configmap kuberisk-probe-code \
-    --from-file="probe.py=${LAB_DIR}/probe.py" \
+    --from-file="probe.py=${LAB_ROOT}/probes/probe.py" \
     --dry-run=client -o yaml |
     kubectl apply -f -
 
@@ -90,7 +98,11 @@ kubectl -n "$NS" label configmap kuberisk-probe-code \
     app.kubernetes.io/part-of=kuberisk-lab \
     --overwrite
 
-kubectl apply -f "${LAB_DIR}/resources.yaml"
+kubectl apply -f "${LAB_ROOT}/manifests/base/"
+
+sed "s/__RECEIVER_NODE__/${RECEIVER_NODE}/g" \
+    "${LAB_ROOT}/manifests/receiver/receiver.yaml" |
+    kubectl apply -f -
 
 kubectl -n "$NS" wait \
     --for=condition=Ready \
@@ -124,7 +136,9 @@ run_experiment() {
             -e "s/__MODE__/${mode}/g" \
             -e "s/__RECEIVER_IP__/${RECEIVER_IP}/g" \
             -e "s/__API_IP__/${API_IP}/g" \
-            "${LAB_DIR}/probe-pod.yaml" |
+            <(sed \
+                -e "s/__PROBE_NODE__/${NODE}/g" \
+                "${LAB_ROOT}/manifests/probes/capture-probe.yaml") |
         kubectl create -f - \
             -o jsonpath='{.metadata.name}'
     )"

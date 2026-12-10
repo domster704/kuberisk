@@ -10,7 +10,10 @@ uv sync
 if (-not (Test-Path .env)) { Copy-Item .env.example .env }
 ```
 
-После миграции с `httpx` на `aiohttp` и добавления `pydantic-settings` прежний `uv.lock` больше не подходит: он фиксировал старый набор зависимостей. Поэтому в архиве старый lock-файл не оставлен. Выполни `uv lock` на машине с доступом к PyPI и добавь полученный `uv.lock` в Git. После следующих изменений зависимостей снова выполняй `uv lock`. `.env` в Git не добавляй.
+После миграции с `httpx` на `aiohttp` и добавления `pydantic-settings` прежний `uv.lock` больше не подходит: он
+фиксировал старый набор зависимостей. Поэтому в архиве старый lock-файл не оставлен. Выполни `uv lock` на машине с
+доступом к PyPI и добавь полученный `uv.lock` в Git. После следующих изменений зависимостей снова выполняй `uv lock`.
+`.env` в Git не добавляй.
 
 ## Проверки
 
@@ -20,7 +23,8 @@ uv run ruff check .
 uv run pytest -q
 ```
 
-`pytest.ini` задаёт `tests/`, `src` в `pythonpath` и автоматический режим `pytest-asyncio`. Общие HTTP/config fixtures находятся в `tests/conftest.py`.
+`pytest.ini` задаёт `tests/`, `src` в `pythonpath` и автоматический режим `pytest-asyncio`. Общие HTTP/config fixtures
+находятся в `tests/conftest.py`.
 
 ## Что проверяют тесты
 

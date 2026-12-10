@@ -77,7 +77,8 @@ scp .\kuberisk-0.5.1.tar root@192.168.69.161:/root/
 
 ## 4. Импорт образа на все узлы K3s
 
-Выполняется на `k3s-cp1`. При `image.pullPolicy: Never` образ должен находиться в containerd каждого узла, на котором может быть запущен Pod.
+Выполняется на `k3s-cp1`. При `image.pullPolicy: Never` образ должен находиться в containerd каждого узла, на котором
+может быть запущен Pod.
 
 ```bash
 set -eu
@@ -130,7 +131,8 @@ git commit -m "chore(kuberisk): update image to 0.5.1"
 git push origin main
 ```
 
-ArgoCD Application `kuberisk` отслеживает ветку `main`. Не добавляй API-ключ в values: он должен оставаться в Kubernetes Secret `kuberisk-llm`.
+ArgoCD Application `kuberisk` отслеживает ветку `main`. Не добавляй API-ключ в values: он должен оставаться в Kubernetes
+Secret `kuberisk-llm`.
 
 ## 6. Проверка ArgoCD и rollout
 
@@ -170,7 +172,8 @@ kubectl auth can-i create ciliumnetworkpolicies.cilium.io --as="$SA" -n security
 
 ## 7. Повторный прогон
 
-После rollout сначала запусти dry-run, затем active и restart-during-block эксперименты. Используй новые директории для результатов. Команды и критерии описаны в [experiments.md](experiments.md).
+После rollout сначала запусти dry-run, затем active и restart-during-block эксперименты. Используй новые директории для
+результатов. Команды и критерии описаны в [experiments.md](experiments.md).
 
 ## Важно
 

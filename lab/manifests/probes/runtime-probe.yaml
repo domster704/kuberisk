@@ -13,7 +13,7 @@ spec:
   automountServiceAccountToken: true
   restartPolicy: Never
   nodeSelector:
-    kubernetes.io/hostname: k3s-worker1
+    kubernetes.io/hostname: __PROBE_NODE__
   securityContext:
     runAsNonRoot: true
     runAsUser: 10001
