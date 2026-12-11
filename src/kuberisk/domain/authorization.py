@@ -10,7 +10,6 @@ from kuberisk.domain.rules import Window
 type Operation = Literal["shell", "network", "secret"]
 type Scope = Literal["allowed", "not_allowed", "uncertain"]
 
-
 OPERATIONS: dict[str, Operation] = {
     "X1": "shell",
     "X2": "network",
@@ -74,6 +73,11 @@ class ScopeReport(Model):
     )
 
 
+def normalize_whitespace(text: str) -> str:
+    """Нормализует пробельные символы."""
+    return " ".join(text.split())
+
+
 def validate_report(
     report: ScopeReport,
     document: PolicyDocument,
@@ -97,11 +101,15 @@ def validate_report(
     if len(decisions) != len(report.findings) or set(decisions) != set(operations):
         raise ValueError("invalid_operation_set")
 
+    normalized_document = normalize_whitespace(document.text)
+
     for item in report.findings:
-        if item.decision != "uncertain" and not item.quote.strip():
+        quote = normalize_whitespace(item.quote)
+
+        if item.decision != "uncertain" and not quote:
             raise ValueError("missing_quote")
 
-        if item.quote and item.quote not in document.text:
+        if quote and quote not in normalized_document:
             raise ValueError("unknown_quote")
 
     return decisions
