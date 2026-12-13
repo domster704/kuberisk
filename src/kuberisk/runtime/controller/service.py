@@ -243,7 +243,10 @@ class Controller:
 
                     first = self.pending.setdefault(name, time.monotonic())
 
-                    if time.monotonic() - first < 5:
+                    features = set(window.hits)
+                    complete = features == {"X4"} or {"X1", "X2", "X3"} <= features
+
+                    if not complete and time.monotonic() - first < 2:
                         continue
 
                     if self.queue.full():
@@ -269,7 +272,7 @@ class Controller:
                     f"{type(exc).__name__}:{str(exc)[:200]}",
                 )
 
-            await asyncio.sleep(3)
+            await asyncio.sleep(0.5)
 
     async def target(self, pod: Json) -> tuple[Json, Json] | None:
         return await self.processor.target(pod)
